@@ -20,7 +20,9 @@ include("pretty_printing.jl")
 include("algorithms/discrete_time/lambdamatrix.jl")
 include("algorithms/discrete_time/schmelcher_diakonos.jl")
 include("algorithms/continuous_time/optimized_shooting.jl")
+include("algorithms/continuous_time/newton_linear.jl")
 include("algorithms/discrete_time/davidchack_lai.jl")
 include("plotting/plot.jl")
+
 
 end

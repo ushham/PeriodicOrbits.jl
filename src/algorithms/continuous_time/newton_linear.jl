@@ -1,29 +1,37 @@
 export NewtonLinear
 
-
 @kwdef struct NewtonLinear{T} <: PeriodicOrbitFinder
-    iterations::Int=50, 
-    print_report::Bool=false, 
-    bounds::Union{Nothing, Dict}=nothing,
+    iterations::Int=50
+    print_report::Bool=false 
+    bounds::Union{Nothing, Dict}=nothing
     solve_kwargs::T = (
-        min_norm::Float64=1e-10,
-        error_flex::Float64=2.,
-        damping::Bool=true,
-        damping_α::Float64=0.9,
-        damping_c::Float64=1.,
-        damping_ρ::Float64=0.9,
-        damping_max_steps::Int=100,
-        max_period::Float64=Inf64
+        min_norm=1e-10,
+        error_flex=2.,
+        damping=true,
+        damping_α=0.9,
+        damping_c=1.,
+        damping_ρ=0.9,
+        damping_max_steps=100,
+        max_period=Inf64
         )
 end
 
 function periodic_orbit(tds::TangentDynamicalSystem, ds::CoupledODEs, alg::NewtonLinear, ig::InitialGuess)
-    
-    
-    if sol == success
-        u0 = sol.u[1:end-1]
-        T = sol.u[end]
-        return PeriodicOrbit(ds, u0, T)
+    ndim = length(ig.u0)
+    ic_T = SVector{ndim+1}([ig.u0; ig.T])
+
+    x = _newton_linear(
+            tds = tds,
+            ds = ds,
+            ic = ic_T,
+            alg=alg
+        )
+
+    po = x[1:end-1]
+    T = x[end]
+    #//TODO: Make a proper success check
+    if true
+        return PeriodicOrbit(ds, po, T)
     else
         return nothing
     end
@@ -50,8 +58,6 @@ function construct_bounds(arr, tup)
     return arr
 end
 
-
-
 """
     Hidden function that allocates variables that are re-used in each loop of the algorithm.
 
@@ -72,6 +78,36 @@ function _prealocate_variables(ndim)
     return s_x, lhs_mat, rhs_vec, f_x, f_s_x
 end
 
+"""
+    Calculates the vector that represents the difference between the initial condition and the resulting point in phase space: `x_0 - F(T, x_0)`
+
+    # Arguments
+    - `tds::TangentDynamicalSystem`: As in the DynamicalSystems library
+    - `x_i::Vector{AbstractFloat}`: Initial condition to begin integration, with the integration time, or period, stored in the last element of the vector.
+    - `return_Sx::Bool=false`: Switch to determine if the function returns the position of the final point in phase space, defulats to `false`.
+
+    # Returns
+    If `return_Sx` is `true`:
+    - `Tuple{Vector{AbstractFloat}, Vector{AbstractFloat}}`: The difference between the initial condition and the resutling point in phase space after integration, and the final point in phase space.
+    
+    If `return_x` is false:
+    - `Vector{AbstractFloat}`: The difference between the initial condition and the resutling point in phase space after integration.
+"""
+function F_x(
+        tds::Union{TangentDynamicalSystem, CoupledODEs},
+        x_i::SVector;
+        return_Sx::Bool=false
+    )
+
+    reinit!(tds, x_i[1:end-1])
+    step!(tds, x_i[end], true)
+
+    if return_Sx
+        return current_state(tds)[:, 1] - x_i[1:end-1], current_state(tds)[:, 1]
+    else
+        return current_state(tds)[:, 1] - x_i[1:end-1]
+    end
+end
 
 """
     Hidden function that generates a `TangentDynamicalSystem` that contains only one basis vector.
@@ -268,7 +304,7 @@ function line_search(;
 end
 
 
-function _iterate_problem(;
+function _iterate_problem_linear(;
         tds::TangentDynamicalSystem,
         ds::CoupledODEs,
         x_i::Vector{T},
@@ -339,7 +375,7 @@ function _iterate_problem(;
 
     Δ = norm(ic_n - x_i)
 
-    return ic_n, Δ, k, solution_method
+    return ic_n, Δ, k
 end
 
 
@@ -371,43 +407,28 @@ end
     - `Array{AbstractFloat}`: Concatination of the point in state space with the period of the UPO.
 
 """
-function _find_upo_iterations_nm(;
+function _newton_linear(;
         tds::TangentDynamicalSystem,
         ds::CoupledODEs,
-        ic::Vector{T}, 
-        iterations::Int, 
-        print_report::Bool, 
-        bounds::Union{Nothing, Dict}, 
-        min_norm::T,
-        error_flex::T,
-        damping::Bool,
-        damping_α::T,
-        damping_c::T,
-        damping_ρ::T,
-        damping_max_steps::Int,
-        max_period::T
-    ) where {T<:AbstractFloat}
+        ic::SVector, 
+        alg::NewtonLinear
+    )
 
     ndim = dimension(ds)
-
-    if length(ic)-1 != ndim
-        println("IC needs to include period as well.")
-    end
-
-    delta_x = Array{Float64}(undef, iterations)
+    delta_x = Array{Float64}(undef, alg.iterations)
 
     # Upper and lower bounds for each variable
     min_arr, max_arr = nothing, nothing
-    if !isnothing(bounds)
-        if "min" in keys(bounds)
-            min_b = bounds["min"]
+    if !isnothing(alg.bounds)
+        if "min" in keys(alg.bounds)
+            min_b = alg.bounds["min"]
             min_arr = ones(length(ic)) * -Inf
             min_arr = construct_bounds(min_arr, min_b)
 
         end
-        if "max" in keys(bounds)
-            max_b = bounds["max"]
-            max_arr = ones(length(ic)) * Inf
+        if "max" in keys(alg.bounds)
+            max_b = alg.bounds["max"]
+            max_arr = ones(length(ic)) * Inf64
             max_arr = construct_bounds(max_arr, max_b)
         end
     else
@@ -415,10 +436,10 @@ function _find_upo_iterations_nm(;
         min_arr = nothing
     end
 
-    xs = Array{Float64}(undef, iterations+1, length(ic))
+    xs = Array{Float64}(undef, alg.iterations+1, length(ic))
 
     xs[1, :] = ic
-    report = Array{Any}(undef, iterations+1, 6)
+    report = Array{Any}(undef, alg.iterations+1, 6)
 
     min_step = true
     i = 1
@@ -426,13 +447,12 @@ function _find_upo_iterations_nm(;
     next_error = prev_error
 
     # Create re-used variables
-    
     f_rule = dynamic_rule(ds)
     s_x, lhs_mat, rhs_vec, f_x, f_s_x = _prealocate_variables(ndim)
     del_x = ic[end]
 
-    while (i <= iterations) & min_step & (prev_error * error_flex >= next_error) & (del_x[end] < max_period)
-        del_x, dx, k, method = _iterate_problem(
+    while (i <= alg.iterations) & min_step & (prev_error * alg.solve_kwargs.error_flex >= next_error) & (del_x[end] < alg.max_period)
+        del_x, dx, k = _iterate_problem(
             tds=tds,
             ds=ds,
             x_i=copy(xs[i, :]),
@@ -444,13 +464,13 @@ function _find_upo_iterations_nm(;
             f_s_x=f_s_x,
             f=f_rule,
             damping=damping,
-            damping_α=damping_α,
-            damping_c=damping_c,
-            damping_ρ=damping_ρ,
-            damping_max_steps=damping_max_steps,
+            damping_α=alg.solve_kwargs.damping_α,
+            damping_c=alg.solve_kwargs.damping_c,
+            damping_ρ=alg.solve_kwargs.damping_ρ,
+            damping_max_steps=alg.solve_kwargs.damping_max_steps,
             min_b=min_arr,
             max_b=max_arr,
-            max_period=max_period
+            max_period=alg.solve_kwargs.max_period
         )
 
         xs[i+1, :] .= del_x
@@ -459,16 +479,16 @@ function _find_upo_iterations_nm(;
         prev_error = next_error
         next_error = norm(F_x(ds, del_x))
         
-        report[i, :] = [i, del_x[end], dx, next_error, k, method]
+        report[i, :] = [i, del_x[end], dx, next_error, k]
         i += 1
-        if dx < min_norm
+        if dx < alg.solve_kwargs.min_norm
             min_step = false
         end
     end
 
-    if print_report
+    if alg.print_report
         end_row = max(i-2, 1)
-        pretty_table(report[1:end_row, :], header=["Iteration", "Period", "Step Size", "Error", "# Line search", "Method"])
+        pretty_table(report[1:end_row, :], header=["Iteration", "Period", "Step Size", "Error", "# Line search"])
     end
     
     if (i - 1) < 1
